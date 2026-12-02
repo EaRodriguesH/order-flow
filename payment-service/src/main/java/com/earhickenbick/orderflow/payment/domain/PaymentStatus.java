@@ -2,5 +2,6 @@ package com.earhickenbick.orderflow.payment.domain;
 
 public enum PaymentStatus {
     APPROVED,
-    FAILED
+    FAILED,
+    REFUNDED
 }

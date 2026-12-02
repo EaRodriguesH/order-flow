@@ -33,6 +33,9 @@ public class PaymentEntity {
     @Column(name = "failure_reason", length = 255)
     private String failureReason;
 
+    @Column(name = "refund_reason", length = 255)
+    private String refundReason;
+
     @Column(name = "correlation_id", nullable = false, length = 64)
     private String correlationId;
 
@@ -62,6 +65,15 @@ public class PaymentEntity {
         this.createdAt = createdAt;
     }
 
+    public boolean markRefunded(String reason) {
+        if (this.status != PaymentStatus.APPROVED) {
+            return false;
+        }
+        this.status = PaymentStatus.REFUNDED;
+        this.refundReason = reason != null && reason.length() > 255 ? reason.substring(0, 255) : reason;
+        return true;
+    }
+
     public UUID getId() {
         return id;
     }
@@ -84,6 +96,10 @@ public class PaymentEntity {
 
     public String getFailureReason() {
         return failureReason;
+    }
+
+    public String getRefundReason() {
+        return refundReason;
     }
 
     public String getCorrelationId() {

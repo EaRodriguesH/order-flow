@@ -9,7 +9,7 @@ CREATE TABLE inventory_items (
 CREATE TABLE inventory_reservations (
     id UUID PRIMARY KEY,
     order_id UUID NOT NULL UNIQUE,
-    status VARCHAR(36) NOT NULL,
+    status VARCHAR(48) NOT NULL,
     items_json TEXT NOT NULL,
     reason VARCHAR(255),
     correlation_id VARCHAR(64) NOT NULL,

@@ -16,14 +16,15 @@ flowchart LR
 
     Kafka -->|orders.created| PaymentSvc[payment-service :8082]
     PaymentSvc --> PaymentsDB[(PostgreSQL\npayments_db)]
-    PaymentSvc -->|payments.approved\npayments.failed| Kafka
+    PaymentSvc -->|payments.approved\npayments.failed\npayments.refunded| Kafka
 
     Kafka -->|orders.created\npayments.approved\npayments.failed| InventorySvc[inventory-service :8083]
     InventorySvc --> InventoryDB[(PostgreSQL\ninventory_db)]
     InventorySvc -->|inventory.reserved\ninventory.released\ninventory.reservation-failed| Kafka
 
+    Kafka -->|inventory.reservation-failed| PaymentSvc
     Kafka -->|payments.approved\npayments.failed\ninventory.reservation-failed| OrdersAPI
-    Kafka -->|payments.approved\npayments.failed\ninventory.released\ninventory.reservation-failed| NotificationSvc[notification-service :8084]
+    Kafka -->|payments.approved\npayments.failed\npayments.refunded\ninventory.released\ninventory.reservation-failed| NotificationSvc[notification-service :8084]
     NotificationSvc --> NotificationsDB[(PostgreSQL\nnotifications_db)]
 
     Kafka -.->|falha após retries\nou payload inválido| DLT[[*.dlt\nDead Letter Topics]]
@@ -42,7 +43,10 @@ flowchart LR
 
 ## Garantias técnicas implementadas
 
-- **Saga coreografada com compensação**: pagamento recusado dispara `PaymentFailed` -> `inventory-service` libera o estoque reservado e emite `InventoryReleased`; `orders-api` marca o pedido como `CANCELLED`; `notification-service` registra os eventos finais. Também trata entrega fora de ordem (`PaymentFailed` chegando antes de `OrderCreated`).
+- **Saga coreografada com compensação bidirecional**:
+  - Pagamento recusado dispara `PaymentFailed` -> `inventory-service` libera o estoque reservado e emite `InventoryReleased`; `orders-api` marca o pedido como `CANCELLED`.
+  - Falha de reserva de estoque dispara `InventoryReservationFailed` -> `orders-api` cancela o pedido e `payment-service` estorna eventual pagamento já aprovado (`REFUNDED`) publicando `PaymentRefunded`.
+  - Trata entrega fora de ordem de forma simétrica (`PaymentFailed` ou `PaymentApproved` chegando antes de `OrderCreated` no `inventory-service`).
 - **Transactional Outbox**: `orders-api` grava o pedido e o evento na tabela `outbox_events` dentro da mesma transação; se o pedido falhar/sofrer rollback, nenhum evento sai para o Kafka. O `OutboxPublisher` aplica backoff exponencial em falhas de broker.
 - **Idempotência**:
   - Consumidores Kafka: tabela `processed_events` (`event_id` PK) na mesma transação da regra de negócio + constraints únicas de domínio (`payments.order_id`, `inventory_reservations.order_id`, `notifications.event_id`).
@@ -159,8 +163,9 @@ A suíte executa testes unitários (JUnit 5 + Mockito), testes REST (Spring Boot
 
 - **Simulação de pagamento**: o `payment-service` usa regras determinísticas locais (`decline-`, limite de valor e `error-`) sem integração com adquirente externo.
 - **Notificações**: o `notification-service` persiste as notificações no PostgreSQL e as expõe via REST; não envia e-mail nem SMS reais.
-- **Autenticação**: endpoints REST são abertos para demonstração local; em ambiente real exigiriam gateway/autenticação e TLS.
-- **Outbox**: implementado no `orders-api` (ponto de entrada da saga); `payment-service` e `inventory-service` publicam sincronamente após a gravação local dentro da transação de consumo Kafka.
+- **Autenticação e endpoints abertos**: endpoints REST (incluindo `POST /api/v1/inventory`) e `/actuator/health` (`show-details: always`) são abertos para facilitar a demonstração local; em ambiente real exigiriam autenticação, autorização e TLS.
+- **Listagens sem paginação**: `GET /api/v1/orders`, `/api/v1/inventory` e `/api/v1/notifications` retornam a lista completa (suficiente para demonstração local).
+- **Outbox e eventos derivados**: o Transactional Outbox completo está no `orders-api` (eventos em `FAILED` exigem intervenção operacional e não possuem endpoint de reprocessamento manual); `payment-service` e `inventory-service` publicam sincronamente usando `eventId` determinístico (`UUID.nameUUIDFromBytes(orderId:eventType)`) para garantir deduplicação segura em retries (ver ADR 0002).
 
 ---
 

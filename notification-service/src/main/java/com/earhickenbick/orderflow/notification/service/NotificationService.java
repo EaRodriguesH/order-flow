@@ -5,6 +5,7 @@ import com.earhickenbick.orderflow.events.InventoryReleasedEvent;
 import com.earhickenbick.orderflow.events.InventoryReservationFailedEvent;
 import com.earhickenbick.orderflow.events.PaymentApprovedEvent;
 import com.earhickenbick.orderflow.events.PaymentFailedEvent;
+import com.earhickenbick.orderflow.events.PaymentRefundedEvent;
 import com.earhickenbick.orderflow.notification.domain.NotificationEntity;
 import com.earhickenbick.orderflow.notification.domain.ProcessedEventEntity;
 import com.earhickenbick.orderflow.notification.repository.NotificationRepository;
@@ -95,6 +96,20 @@ public class NotificationService {
         );
         saveIdempotently(event.eventId(), EventTypes.INVENTORY_RESERVATION_FAILED, event.orderId(),
                 "INVENTORY_RESERVATION_FAILED", "operations", message, correlationId);
+    }
+
+    @Transactional
+    public void recordPaymentRefunded(PaymentRefundedEvent event, String correlationId) {
+        if (event.eventId() == null || event.orderId() == null) {
+            throw new IllegalArgumentException("PaymentRefundedEvent missing required fields");
+        }
+        String recipient = event.customerId() != null ? event.customerId() : "customer-unknown";
+        String message = String.format(
+                "Payment %s refunded for cancelled order %s (amount: %d cents, reason: %s).",
+                event.paymentId(), event.orderId(), event.amountCents(), event.reason()
+        );
+        saveIdempotently(event.eventId(), EventTypes.PAYMENT_REFUNDED, event.orderId(),
+                "PAYMENT_REFUNDED", recipient, message, correlationId);
     }
 
     @Transactional(readOnly = true)

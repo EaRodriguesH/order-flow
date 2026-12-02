@@ -27,7 +27,13 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -212,5 +218,49 @@ class OrderApiRestAssuredTest {
                 .then()
                 .statusCode(200)
                 .body("status", equalTo("UP"));
+    }
+
+    @Test
+    void handlesConcurrentRequestsWithSameIdempotencyKeyWithout500() throws Exception {
+        String body = """
+                {
+                  "customerId": "cust-concurrent",
+                  "items": [
+                    { "sku": "SKU-HEADSET", "quantity": 1, "unitPriceCents": 9000 }
+                  ]
+                }
+                """;
+        String key = "idem-concurrent-" + UUID.randomUUID();
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+
+        try {
+            var task = (java.util.concurrent.Callable<io.restassured.response.Response>) () -> {
+                ready.countDown();
+                start.await(5, TimeUnit.SECONDS);
+                return given()
+                        .contentType(ContentType.JSON)
+                        .header("Idempotency-Key", key)
+                        .body(body)
+                        .when()
+                        .post("/api/v1/orders");
+            };
+
+            Future<io.restassured.response.Response> f1 = pool.submit(task);
+            Future<io.restassured.response.Response> f2 = pool.submit(task);
+            ready.await(5, TimeUnit.SECONDS);
+            start.countDown();
+
+            var r1 = f1.get(15, TimeUnit.SECONDS);
+            var r2 = f2.get(15, TimeUnit.SECONDS);
+
+            assertEquals(Set.of(201, 200), Set.of(r1.statusCode(), r2.statusCode()));
+            assertEquals(r1.jsonPath().getString("id"), r2.jsonPath().getString("id"));
+            assertEquals(1, orderRepository.count());
+            assertEquals(1, outboxEventRepository.count());
+        } finally {
+            pool.shutdownNow();
+        }
     }
 }

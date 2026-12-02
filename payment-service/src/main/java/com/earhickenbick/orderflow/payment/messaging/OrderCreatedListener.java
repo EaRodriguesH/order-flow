@@ -1,6 +1,7 @@
 package com.earhickenbick.orderflow.payment.messaging;
 
 import com.earhickenbick.orderflow.events.CorrelationHeaders;
+import com.earhickenbick.orderflow.events.InventoryReservationFailedEvent;
 import com.earhickenbick.orderflow.events.KafkaTopics;
 import com.earhickenbick.orderflow.events.OrderCreatedEvent;
 import com.earhickenbick.orderflow.payment.service.PaymentProcessorService;
@@ -26,7 +27,7 @@ public class OrderCreatedListener {
 
     @KafkaListener(topics = KafkaTopics.ORDERS_CREATED, groupId = "${spring.kafka.consumer.group-id}")
     public void onOrderCreated(ConsumerRecord<String, String> record) {
-        OrderCreatedEvent event = readJson(record.value());
+        OrderCreatedEvent event = readJson(record.value(), OrderCreatedEvent.class);
         String correlationId = extractCorrelationId(record, event.correlationId());
         MDC.put(CorrelationHeaders.MDC_KEY, correlationId);
         try {
@@ -36,11 +37,23 @@ public class OrderCreatedListener {
         }
     }
 
-    private OrderCreatedEvent readJson(String payload) {
+    @KafkaListener(topics = KafkaTopics.INVENTORY_RESERVATION_FAILED, groupId = "${spring.kafka.consumer.group-id}")
+    public void onInventoryReservationFailed(ConsumerRecord<String, String> record) {
+        InventoryReservationFailedEvent event = readJson(record.value(), InventoryReservationFailedEvent.class);
+        String correlationId = extractCorrelationId(record, event.correlationId());
+        MDC.put(CorrelationHeaders.MDC_KEY, correlationId);
         try {
-            return objectMapper.readValue(payload, OrderCreatedEvent.class);
+            paymentProcessorService.handleInventoryReservationFailed(event, correlationId);
+        } finally {
+            MDC.remove(CorrelationHeaders.MDC_KEY);
+        }
+    }
+
+    private <T> T readJson(String payload, Class<T> type) {
+        try {
+            return objectMapper.readValue(payload, type);
         } catch (Exception ex) {
-            throw new IllegalArgumentException("Malformed OrderCreatedEvent payload", ex);
+            throw new IllegalArgumentException("Malformed event payload for " + type.getSimpleName(), ex);
         }
     }
 

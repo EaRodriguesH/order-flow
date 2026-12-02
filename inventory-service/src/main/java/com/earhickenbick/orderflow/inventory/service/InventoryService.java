@@ -1,6 +1,7 @@
 package com.earhickenbick.orderflow.inventory.service;
 
 import com.earhickenbick.orderflow.events.CorrelationHeaders;
+import com.earhickenbick.orderflow.events.DeterministicEventIds;
 import com.earhickenbick.orderflow.events.EventTypes;
 import com.earhickenbick.orderflow.events.InventoryReleasedEvent;
 import com.earhickenbick.orderflow.events.InventoryReservationFailedEvent;
@@ -79,16 +80,22 @@ public class InventoryService {
             return;
         }
 
-        Optional<InventoryReservationEntity> existing = reservationRepository.findByOrderId(event.orderId());
-        if (existing.isPresent()) {
-            log.info("Reservation already exists for orderId={} status={}, skipping",
-                    event.orderId(), existing.get().getStatus());
-            return;
+        Optional<InventoryReservationEntity> existingOpt = reservationRepository.findByOrderId(event.orderId());
+        InventoryReservationEntity preApproved = null;
+        if (existingOpt.isPresent()) {
+            if (existingOpt.get().getStatus() == ReservationStatus.PAYMENT_APPROVED_BEFORE_RESERVATION) {
+                preApproved = existingOpt.get();
+            } else {
+                log.info("Reservation already exists for orderId={} status={}, skipping",
+                        event.orderId(), existingOpt.get().getStatus());
+                return;
+            }
         }
 
         Map<String, Integer> requestedBySku = aggregateBySku(event.items());
         Instant now = clock.instant();
-        UUID reservationId = UUID.randomUUID();
+        UUID reservationId = preApproved != null ? preApproved.getId() : UUID.randomUUID();
+        String itemsJson = writeItemsJson(requestedBySku);
 
         Map<String, InventoryItemEntity> loadedItems = new LinkedHashMap<>();
         for (Map.Entry<String, Integer> entry : requestedBySku.entrySet()) {
@@ -99,21 +106,25 @@ public class InventoryService {
                 String reason = itemOpt.isEmpty()
                         ? "SKU_NOT_FOUND: " + sku
                         : "INSUFFICIENT_STOCK: " + sku;
-                InventoryReservationEntity failedReservation = new InventoryReservationEntity(
-                        reservationId,
-                        event.orderId(),
-                        ReservationStatus.FAILED,
-                        writeItemsJson(requestedBySku),
-                        reason,
-                        correlationId,
-                        now
-                );
-                reservationRepository.save(failedReservation);
+                if (preApproved != null) {
+                    preApproved.updateFromPreApproved(ReservationStatus.FAILED, itemsJson, reason, now);
+                    reservationRepository.save(preApproved);
+                } else {
+                    reservationRepository.save(new InventoryReservationEntity(
+                            reservationId,
+                            event.orderId(),
+                            ReservationStatus.FAILED,
+                            itemsJson,
+                            reason,
+                            correlationId,
+                            now
+                    ));
+                }
                 publishEvent(
                         KafkaTopics.INVENTORY_RESERVATION_FAILED,
                         event.orderId().toString(),
                         new InventoryReservationFailedEvent(
-                                UUID.randomUUID(),
+                                DeterministicEventIds.forOrder(event.orderId(), EventTypes.INVENTORY_RESERVATION_FAILED),
                                 event.orderId(),
                                 sku,
                                 reason,
@@ -132,28 +143,44 @@ public class InventoryService {
         for (Map.Entry<String, Integer> entry : requestedBySku.entrySet()) {
             InventoryItemEntity item = loadedItems.get(entry.getKey());
             item.reserve(entry.getValue(), now);
+            if (preApproved != null) {
+                item.confirm(entry.getValue(), now);
+            }
             itemRepository.save(item);
         }
 
-        InventoryReservationEntity reservation = new InventoryReservationEntity(
-                reservationId,
-                event.orderId(),
-                ReservationStatus.RESERVED,
-                writeItemsJson(requestedBySku),
-                null,
-                correlationId,
-                now
-        );
-        reservationRepository.save(reservation);
+        if (preApproved != null) {
+            preApproved.updateFromPreApproved(ReservationStatus.CONFIRMED, itemsJson, null, now);
+            reservationRepository.save(preApproved);
+            meterRegistry.counter("orderflow.inventory.confirmed").increment();
+            log.info("Inventory reserved and immediately CONFIRMED (pre-approved) reservationId={} orderId={}",
+                    reservationId, event.orderId());
+        } else {
+            reservationRepository.save(new InventoryReservationEntity(
+                    reservationId,
+                    event.orderId(),
+                    ReservationStatus.RESERVED,
+                    itemsJson,
+                    null,
+                    correlationId,
+                    now
+            ));
+            meterRegistry.counter("orderflow.inventory.reserved").increment();
+            log.info("Inventory RESERVED reservationId={} orderId={}", reservationId, event.orderId());
+        }
 
         publishEvent(
                 KafkaTopics.INVENTORY_RESERVED,
                 event.orderId().toString(),
-                new InventoryReservedEvent(UUID.randomUUID(), event.orderId(), reservationId, correlationId, now),
+                new InventoryReservedEvent(
+                        DeterministicEventIds.forOrder(event.orderId(), EventTypes.INVENTORY_RESERVED),
+                        event.orderId(),
+                        reservationId,
+                        correlationId,
+                        now
+                ),
                 correlationId
         );
-        meterRegistry.counter("orderflow.inventory.reserved").increment();
-        log.info("Inventory RESERVED reservationId={} orderId={}", reservationId, event.orderId());
     }
 
     @Transactional
@@ -165,9 +192,20 @@ public class InventoryService {
             return;
         }
 
+        Instant now = clock.instant();
         Optional<InventoryReservationEntity> reservationOpt = reservationRepository.findByOrderId(event.orderId());
         if (reservationOpt.isEmpty()) {
-            log.warn("No inventory reservation found to confirm for orderId={}", event.orderId());
+            InventoryReservationEntity preApproved = new InventoryReservationEntity(
+                    UUID.randomUUID(),
+                    event.orderId(),
+                    ReservationStatus.PAYMENT_APPROVED_BEFORE_RESERVATION,
+                    "{}",
+                    null,
+                    correlationId,
+                    now
+            );
+            reservationRepository.save(preApproved);
+            log.info("Recorded out-of-order payment approval before reservation for orderId={}", event.orderId());
             return;
         }
 
@@ -177,7 +215,6 @@ public class InventoryService {
             return;
         }
 
-        Instant now = clock.instant();
         Map<String, Integer> quantities = readItemsJson(reservation.getItemsJson());
         for (Map.Entry<String, Integer> entry : quantities.entrySet()) {
             itemRepository.findById(entry.getKey()).ifPresent(item -> {
@@ -239,7 +276,7 @@ public class InventoryService {
                 KafkaTopics.INVENTORY_RELEASED,
                 event.orderId().toString(),
                 new InventoryReleasedEvent(
-                        UUID.randomUUID(),
+                        DeterministicEventIds.forOrder(event.orderId(), EventTypes.INVENTORY_RELEASED),
                         event.orderId(),
                         reservation.getId(),
                         event.reason(),

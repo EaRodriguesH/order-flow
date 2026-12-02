@@ -5,6 +5,7 @@ import com.earhickenbick.orderflow.events.InventoryReleasedEvent;
 import com.earhickenbick.orderflow.events.KafkaTopics;
 import com.earhickenbick.orderflow.events.PaymentApprovedEvent;
 import com.earhickenbick.orderflow.events.PaymentFailedEvent;
+import com.earhickenbick.orderflow.events.PaymentRefundedEvent;
 import com.earhickenbick.orderflow.notification.repository.NotificationRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.kafka.clients.consumer.Consumer;
@@ -37,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @EmbeddedKafka(partitions = 1, topics = {
         KafkaTopics.PAYMENTS_APPROVED,
         KafkaTopics.PAYMENTS_FAILED,
+        KafkaTopics.PAYMENTS_REFUNDED,
         KafkaTopics.INVENTORY_RELEASED,
         KafkaTopics.INVENTORY_RESERVATION_FAILED,
         "payments.approved.dlt"
@@ -94,6 +96,23 @@ class NotificationServiceKafkaIntegrationTest {
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
             var list = notificationRepository.findByOrderIdOrderByCreatedAtAsc(orderId);
             assertEquals(2, list.size());
+        });
+    }
+
+    @Test
+    void recordsPaymentRefundedNotification() throws Exception {
+        UUID orderId = UUID.randomUUID();
+        PaymentRefundedEvent refunded = new PaymentRefundedEvent(
+                UUID.randomUUID(), orderId, UUID.randomUUID(), "cust-refund",
+                20000L, "INSUFFICIENT_STOCK: SKU-MONITOR", "corr-notif-refund", Instant.now()
+        );
+
+        send(KafkaTopics.PAYMENTS_REFUNDED, orderId.toString(), objectMapper.writeValueAsString(refunded), "corr-notif-refund");
+
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            var list = notificationRepository.findByOrderIdOrderByCreatedAtAsc(orderId);
+            assertEquals(1, list.size());
+            assertEquals("PAYMENT_REFUNDED", list.get(0).getNotificationType());
         });
     }
 

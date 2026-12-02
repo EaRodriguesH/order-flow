@@ -1,11 +1,13 @@
 package com.earhickenbick.orderflow.payment;
 
 import com.earhickenbick.orderflow.events.CorrelationHeaders;
+import com.earhickenbick.orderflow.events.InventoryReservationFailedEvent;
 import com.earhickenbick.orderflow.events.KafkaTopics;
 import com.earhickenbick.orderflow.events.OrderCreatedEvent;
 import com.earhickenbick.orderflow.events.OrderItemPayload;
 import com.earhickenbick.orderflow.events.PaymentApprovedEvent;
 import com.earhickenbick.orderflow.events.PaymentFailedEvent;
+import com.earhickenbick.orderflow.events.PaymentRefundedEvent;
 import com.earhickenbick.orderflow.payment.domain.PaymentStatus;
 import com.earhickenbick.orderflow.payment.repository.PaymentRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -40,6 +42,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
         KafkaTopics.ORDERS_CREATED,
         KafkaTopics.PAYMENTS_APPROVED,
         KafkaTopics.PAYMENTS_FAILED,
+        KafkaTopics.PAYMENTS_REFUNDED,
+        KafkaTopics.INVENTORY_RESERVATION_FAILED,
         "orders.created.dlt"
 })
 class PaymentServiceKafkaIntegrationTest {
@@ -75,8 +79,8 @@ class PaymentServiceKafkaIntegrationTest {
             send(KafkaTopics.ORDERS_CREATED, orderId.toString(), payload, "corr-pay-ok");
             send(KafkaTopics.ORDERS_CREATED, orderId.toString(), payload, "corr-pay-ok");
 
-            ConsumerRecord<String, String> approvedRecord = KafkaTestUtils.getSingleRecord(
-                    consumer, KafkaTopics.PAYMENTS_APPROVED, Duration.ofSeconds(10));
+            ConsumerRecord<String, String> approvedRecord = awaitRecordForKey(
+                    consumer, orderId.toString(), Duration.ofSeconds(10));
             PaymentApprovedEvent approved = objectMapper.readValue(approvedRecord.value(), PaymentApprovedEvent.class);
             assertEquals(orderId, approved.orderId());
             assertEquals("corr-pay-ok", approved.correlationId());
@@ -135,6 +139,45 @@ class PaymentServiceKafkaIntegrationTest {
         }
     }
 
+    @Test
+    void refundsApprovedPaymentWhenInventoryReservationFails() throws Exception {
+        UUID orderId = UUID.randomUUID();
+        OrderCreatedEvent orderEvent = new OrderCreatedEvent(
+                UUID.randomUUID(),
+                orderId,
+                "cust-refund",
+                List.of(new OrderItemPayload("SKU-MONITOR", 1, 20000L)),
+                20000L,
+                "corr-refund",
+                Instant.now()
+        );
+        send(KafkaTopics.ORDERS_CREATED, orderId.toString(), objectMapper.writeValueAsString(orderEvent), "corr-refund");
+
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertEquals(PaymentStatus.APPROVED, paymentRepository.findByOrderId(orderId).orElseThrow().getStatus()));
+
+        InventoryReservationFailedEvent invFailed = new InventoryReservationFailedEvent(
+                UUID.randomUUID(), orderId, "SKU-MONITOR", "INSUFFICIENT_STOCK: SKU-MONITOR", "corr-refund", Instant.now()
+        );
+
+        try (Consumer<String, String> refundConsumer = createConsumer(KafkaTopics.PAYMENTS_REFUNDED)) {
+            send(KafkaTopics.INVENTORY_RESERVATION_FAILED, orderId.toString(),
+                    objectMapper.writeValueAsString(invFailed), "corr-refund");
+
+            ConsumerRecord<String, String> refundRecord = KafkaTestUtils.getSingleRecord(
+                    refundConsumer, KafkaTopics.PAYMENTS_REFUNDED, Duration.ofSeconds(10));
+            PaymentRefundedEvent refunded = objectMapper.readValue(refundRecord.value(), PaymentRefundedEvent.class);
+            assertEquals(orderId, refunded.orderId());
+            assertEquals("INSUFFICIENT_STOCK: SKU-MONITOR", refunded.reason());
+
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+                var saved = paymentRepository.findByOrderId(orderId).orElseThrow();
+                assertEquals(PaymentStatus.REFUNDED, saved.getStatus());
+                assertEquals("INSUFFICIENT_STOCK: SKU-MONITOR", saved.getRefundReason());
+            });
+        }
+    }
+
     private Consumer<String, String> createConsumer(String topic) {
         Map<String, Object> props = KafkaTestUtils.consumerProps(
                 "test-payment-" + UUID.randomUUID(), "true", embeddedKafkaBroker);
@@ -143,6 +186,23 @@ class PaymentServiceKafkaIntegrationTest {
         Consumer<String, String> consumer = new DefaultKafkaConsumerFactory<String, String>(props).createConsumer();
         consumer.subscribe(List.of(topic));
         return consumer;
+    }
+
+    private ConsumerRecord<String, String> awaitRecordForKey(
+            Consumer<String, String> consumer,
+            String expectedKey,
+            Duration timeout
+    ) {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (System.nanoTime() < deadline) {
+            var records = consumer.poll(Duration.ofMillis(200));
+            for (ConsumerRecord<String, String> rec : records) {
+                if (expectedKey.equals(rec.key())) {
+                    return rec;
+                }
+            }
+        }
+        throw new AssertionError("Timed out waiting for record with key=" + expectedKey);
     }
 
     private void send(String topic, String key, String value, String correlationId) {

@@ -1,11 +1,14 @@
 package com.earhickenbick.orderflow.payment.service;
 
 import com.earhickenbick.orderflow.events.CorrelationHeaders;
+import com.earhickenbick.orderflow.events.DeterministicEventIds;
 import com.earhickenbick.orderflow.events.EventTypes;
+import com.earhickenbick.orderflow.events.InventoryReservationFailedEvent;
 import com.earhickenbick.orderflow.events.KafkaTopics;
 import com.earhickenbick.orderflow.events.OrderCreatedEvent;
 import com.earhickenbick.orderflow.events.PaymentApprovedEvent;
 import com.earhickenbick.orderflow.events.PaymentFailedEvent;
+import com.earhickenbick.orderflow.events.PaymentRefundedEvent;
 import com.earhickenbick.orderflow.payment.domain.PaymentEntity;
 import com.earhickenbick.orderflow.payment.domain.PaymentStatus;
 import com.earhickenbick.orderflow.payment.domain.ProcessedEventEntity;
@@ -70,7 +73,7 @@ public class PaymentProcessorService {
             throw new IllegalArgumentException("OrderCreatedEvent totalAmountCents must be positive");
         }
 
-        if (!recordProcessedEvent(event.eventId())) {
+        if (!recordProcessedEvent(event.eventId(), EventTypes.ORDER_CREATED)) {
             return;
         }
         if (paymentRepository.findByOrderId(event.orderId()).isPresent()) {
@@ -102,7 +105,7 @@ public class PaymentProcessorService {
 
         if (status == PaymentStatus.APPROVED) {
             PaymentApprovedEvent approved = new PaymentApprovedEvent(
-                    UUID.randomUUID(),
+                    DeterministicEventIds.forOrder(event.orderId(), EventTypes.PAYMENT_APPROVED),
                     event.orderId(),
                     paymentId,
                     event.customerId(),
@@ -116,7 +119,7 @@ public class PaymentProcessorService {
                     paymentId, event.orderId(), event.totalAmountCents());
         } else {
             PaymentFailedEvent failed = new PaymentFailedEvent(
-                    UUID.randomUUID(),
+                    DeterministicEventIds.forOrder(event.orderId(), EventTypes.PAYMENT_FAILED),
                     event.orderId(),
                     paymentId,
                     event.customerId(),
@@ -130,6 +133,44 @@ public class PaymentProcessorService {
             log.info("Payment FAILED paymentId={} orderId={} reason={}",
                     paymentId, event.orderId(), failureReason);
         }
+    }
+
+    @Transactional
+    public void handleInventoryReservationFailed(InventoryReservationFailedEvent event, String correlationId) {
+        if (event.eventId() == null || event.orderId() == null) {
+            throw new IllegalArgumentException("InventoryReservationFailedEvent missing required fields");
+        }
+        if (!recordProcessedEvent(event.eventId(), EventTypes.INVENTORY_RESERVATION_FAILED)) {
+            return;
+        }
+
+        Optional<PaymentEntity> paymentOpt = paymentRepository.findByOrderId(event.orderId());
+        if (paymentOpt.isEmpty()) {
+            log.info("No payment found to refund for orderId={} after inventory reservation failure", event.orderId());
+            return;
+        }
+
+        PaymentEntity payment = paymentOpt.get();
+        if (!payment.markRefunded(event.reason())) {
+            log.info("Skipping refund for orderId={} in payment status={}", event.orderId(), payment.getStatus());
+            return;
+        }
+
+        paymentRepository.save(payment);
+        PaymentRefundedEvent refunded = new PaymentRefundedEvent(
+                DeterministicEventIds.forOrder(event.orderId(), EventTypes.PAYMENT_REFUNDED),
+                event.orderId(),
+                payment.getId(),
+                payment.getCustomerId(),
+                payment.getAmountCents(),
+                event.reason(),
+                correlationId,
+                clock.instant()
+        );
+        publishEvent(KafkaTopics.PAYMENTS_REFUNDED, event.orderId().toString(), refunded, correlationId);
+        meterRegistry.counter("orderflow.payments.refunded").increment();
+        log.info("Payment REFUNDED paymentId={} orderId={} reason={}",
+                payment.getId(), event.orderId(), event.reason());
     }
 
     @Transactional(readOnly = true)
@@ -147,21 +188,21 @@ public class PaymentProcessorService {
         return null;
     }
 
-    private boolean recordProcessedEvent(UUID eventId) {
+    private boolean recordProcessedEvent(UUID eventId, String eventType) {
         String id = eventId.toString();
         if (processedEventRepository.existsById(id)) {
             meterRegistry.counter("orderflow.events.duplicate", "service", "payment-service").increment();
-            log.info("Duplicate OrderCreated event ignored eventId={}", id);
+            log.info("Duplicate {} event ignored eventId={}", eventType, id);
             return false;
         }
         try {
             processedEventRepository.saveAndFlush(
-                    new ProcessedEventEntity(id, EventTypes.ORDER_CREATED, clock.instant())
+                    new ProcessedEventEntity(id, eventType, clock.instant())
             );
             return true;
         } catch (DataIntegrityViolationException ex) {
             meterRegistry.counter("orderflow.events.duplicate", "service", "payment-service").increment();
-            log.info("Concurrent duplicate OrderCreated event ignored eventId={}", id);
+            log.info("Concurrent duplicate {} event ignored eventId={}", eventType, id);
             return false;
         }
     }

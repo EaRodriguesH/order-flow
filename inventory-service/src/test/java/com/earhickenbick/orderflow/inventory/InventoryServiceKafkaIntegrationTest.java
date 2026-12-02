@@ -173,6 +173,36 @@ class InventoryServiceKafkaIntegrationTest {
     }
 
     @Test
+    void handlesOutOfOrderPaymentApprovedBeforeOrderCreated() throws Exception {
+        String sku = "SKU-PREAPP-" + UUID.randomUUID().toString().substring(0, 8);
+        itemRepository.save(new InventoryItemEntity(sku, 10, Instant.now()));
+
+        UUID orderId = UUID.randomUUID();
+        PaymentApprovedEvent approvedEvent = new PaymentApprovedEvent(
+                UUID.randomUUID(), orderId, UUID.randomUUID(), "cust-preapp",
+                4000L, "corr-preapp", Instant.now()
+        );
+        send(KafkaTopics.PAYMENTS_APPROVED, orderId.toString(), objectMapper.writeValueAsString(approvedEvent), "corr-preapp");
+
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertEquals(ReservationStatus.PAYMENT_APPROVED_BEFORE_RESERVATION,
+                        reservationRepository.findByOrderId(orderId).orElseThrow().getStatus()));
+
+        OrderCreatedEvent orderEvent = new OrderCreatedEvent(
+                UUID.randomUUID(), orderId, "cust-preapp",
+                List.of(new OrderItemPayload(sku, 3, 1000L)), 3000L, "corr-preapp", Instant.now()
+        );
+        send(KafkaTopics.ORDERS_CREATED, orderId.toString(), objectMapper.writeValueAsString(orderEvent), "corr-preapp");
+
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            InventoryItemEntity item = itemRepository.findById(sku).orElseThrow();
+            assertEquals(7, item.getAvailableQuantity());
+            assertEquals(0, item.getReservedQuantity());
+            assertEquals(ReservationStatus.CONFIRMED, reservationRepository.findByOrderId(orderId).orElseThrow().getStatus());
+        });
+    }
+
+    @Test
     void publishesReservationFailedWhenStockIsInsufficient() throws Exception {
         String sku = "SKU-LOW-" + UUID.randomUUID().toString().substring(0, 8);
         itemRepository.save(new InventoryItemEntity(sku, 1, Instant.now()));

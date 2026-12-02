@@ -29,6 +29,7 @@ public class PaymentController {
             long amountCents,
             PaymentStatus status,
             String failureReason,
+            String refundReason,
             String correlationId,
             Instant createdAt
     ) {
@@ -40,6 +41,7 @@ public class PaymentController {
                     entity.getAmountCents(),
                     entity.getStatus(),
                     entity.getFailureReason(),
+                    entity.getRefundReason(),
                     entity.getCorrelationId(),
                     entity.getCreatedAt()
             );

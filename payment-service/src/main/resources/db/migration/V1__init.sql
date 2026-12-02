@@ -5,6 +5,7 @@ CREATE TABLE payments (
     amount_cents BIGINT NOT NULL,
     status VARCHAR(24) NOT NULL,
     failure_reason VARCHAR(255),
+    refund_reason VARCHAR(255),
     correlation_id VARCHAR(64) NOT NULL,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL
 );

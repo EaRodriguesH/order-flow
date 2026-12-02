@@ -6,6 +6,7 @@ import com.earhickenbick.orderflow.events.InventoryReservationFailedEvent;
 import com.earhickenbick.orderflow.events.KafkaTopics;
 import com.earhickenbick.orderflow.events.PaymentApprovedEvent;
 import com.earhickenbick.orderflow.events.PaymentFailedEvent;
+import com.earhickenbick.orderflow.events.PaymentRefundedEvent;
 import com.earhickenbick.orderflow.notification.service.NotificationService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -53,6 +54,13 @@ public class NotificationListener {
         InventoryReservationFailedEvent event = readJson(record.value(), InventoryReservationFailedEvent.class);
         String correlationId = extractCorrelationId(record, event.correlationId());
         withCorrelation(correlationId, () -> notificationService.recordInventoryReservationFailed(event, correlationId));
+    }
+
+    @KafkaListener(topics = KafkaTopics.PAYMENTS_REFUNDED, groupId = "${spring.kafka.consumer.group-id}")
+    public void onPaymentRefunded(ConsumerRecord<String, String> record) {
+        PaymentRefundedEvent event = readJson(record.value(), PaymentRefundedEvent.class);
+        String correlationId = extractCorrelationId(record, event.correlationId());
+        withCorrelation(correlationId, () -> notificationService.recordPaymentRefunded(event, correlationId));
     }
 
     private <T> T readJson(String payload, Class<T> type) {

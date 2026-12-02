@@ -21,7 +21,7 @@ public class InventoryReservationEntity {
     private UUID orderId;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "status", nullable = false, length = 36)
+    @Column(name = "status", nullable = false, length = 48)
     private ReservationStatus status;
 
     @Column(name = "items_json", nullable = false, columnDefinition = "TEXT")
@@ -68,6 +68,13 @@ public class InventoryReservationEntity {
 
     public void markReleased(String reason, Instant now) {
         this.status = ReservationStatus.RELEASED;
+        this.reason = reason != null && reason.length() > 255 ? reason.substring(0, 255) : reason;
+        this.updatedAt = now;
+    }
+
+    public void updateFromPreApproved(ReservationStatus newStatus, String itemsJson, String reason, Instant now) {
+        this.status = newStatus;
+        this.itemsJson = itemsJson;
         this.reason = reason != null && reason.length() > 255 ? reason.substring(0, 255) : reason;
         this.updatedAt = now;
     }

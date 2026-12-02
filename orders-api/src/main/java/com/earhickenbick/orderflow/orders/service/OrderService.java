@@ -21,7 +21,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -44,6 +46,7 @@ public class OrderService {
     private final ObjectMapper objectMapper;
     private final MeterRegistry meterRegistry;
     private final Clock clock;
+    private final TransactionTemplate transactionTemplate;
 
     public OrderService(
             OrderRepository orderRepository,
@@ -51,7 +54,8 @@ public class OrderService {
             ProcessedEventRepository processedEventRepository,
             ObjectMapper objectMapper,
             MeterRegistry meterRegistry,
-            Clock clock
+            Clock clock,
+            PlatformTransactionManager transactionManager
     ) {
         this.orderRepository = orderRepository;
         this.outboxEventRepository = outboxEventRepository;
@@ -59,12 +63,12 @@ public class OrderService {
         this.objectMapper = objectMapper;
         this.meterRegistry = meterRegistry;
         this.clock = clock;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
     public record CreateOrderResult(OrderResponse order, boolean replayed) {
     }
 
-    @Transactional
     public CreateOrderResult createOrder(
             CreateOrderRequest request,
             String idempotencyKey,
@@ -73,15 +77,28 @@ public class OrderService {
         String normalizedKey = normalizeIdempotencyKey(idempotencyKey);
         String requestHash = hashRequest(request);
 
+        try {
+            return transactionTemplate.execute(status ->
+                    createOrderInTransaction(request, normalizedKey, requestHash, correlationId));
+        } catch (DataIntegrityViolationException ex) {
+            if (normalizedKey == null) {
+                throw ex;
+            }
+            return transactionTemplate.execute(status ->
+                    resolveIdempotencyConflict(normalizedKey, requestHash, ex));
+        }
+    }
+
+    private CreateOrderResult createOrderInTransaction(
+            CreateOrderRequest request,
+            String normalizedKey,
+            String requestHash,
+            String correlationId
+    ) {
         if (normalizedKey != null) {
             Optional<OrderEntity> existing = orderRepository.findByIdempotencyKey(normalizedKey);
             if (existing.isPresent()) {
-                OrderEntity found = existing.get();
-                if (!requestHash.equals(found.getRequestHash())) {
-                    throw new IdempotencyConflictException(normalizedKey);
-                }
-                log.info("Idempotent replay for orderId={} key={}", found.getId(), normalizedKey);
-                return new CreateOrderResult(OrderResponse.from(found), true);
+                return buildReplayOrConflict(existing.get(), normalizedKey, requestHash);
             }
         }
 
@@ -112,7 +129,7 @@ public class OrderService {
                 })
                 .toList();
 
-        orderRepository.save(order);
+        orderRepository.saveAndFlush(order);
 
         UUID eventId = UUID.randomUUID();
         OrderCreatedEvent event = new OrderCreatedEvent(
@@ -135,11 +152,33 @@ public class OrderService {
                 correlationId,
                 now
         );
-        outboxEventRepository.save(outbox);
+        outboxEventRepository.saveAndFlush(outbox);
 
         meterRegistry.counter("orderflow.orders.created").increment();
         log.info("Order created orderId={} totalAmountCents={} outboxEventId={}", orderId, totalAmountCents, eventId);
         return new CreateOrderResult(OrderResponse.from(order), false);
+    }
+
+    private CreateOrderResult resolveIdempotencyConflict(
+            String normalizedKey,
+            String requestHash,
+            DataIntegrityViolationException originalEx
+    ) {
+        OrderEntity existing = orderRepository.findByIdempotencyKey(normalizedKey)
+                .orElseThrow(() -> originalEx);
+        return buildReplayOrConflict(existing, normalizedKey, requestHash);
+    }
+
+    private CreateOrderResult buildReplayOrConflict(
+            OrderEntity found,
+            String normalizedKey,
+            String requestHash
+    ) {
+        if (!requestHash.equals(found.getRequestHash())) {
+            throw new IdempotencyConflictException(normalizedKey);
+        }
+        log.info("Idempotent replay for orderId={} key={}", found.getId(), normalizedKey);
+        return new CreateOrderResult(OrderResponse.from(found), true);
     }
 
     @Transactional(readOnly = true)

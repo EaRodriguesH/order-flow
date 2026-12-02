@@ -2,8 +2,11 @@ package com.earhickenbick.orderflow.events;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.UUID;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class CommonEventsTest {
@@ -32,5 +35,16 @@ class CommonEventsTest {
 
         OrderItemPayload overflowItem = new OrderItemPayload("SKU-KEYBOARD", 2, Long.MAX_VALUE);
         assertThrows(ArithmeticException.class, overflowItem::lineTotalCents);
+    }
+
+    @Test
+    void generatesDeterministicEventIdsPerOrderAndType() {
+        UUID orderId = UUID.fromString("11111111-1111-1111-1111-111111111111");
+        UUID first = DeterministicEventIds.forOrder(orderId, EventTypes.PAYMENT_APPROVED);
+        UUID second = DeterministicEventIds.forOrder(orderId, EventTypes.PAYMENT_APPROVED);
+        UUID differentType = DeterministicEventIds.forOrder(orderId, EventTypes.PAYMENT_REFUNDED);
+
+        assertEquals(first, second);
+        assertNotEquals(first, differentType);
     }
 }
