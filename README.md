@@ -97,12 +97,27 @@ curl -s -X POST http://localhost:8081/api/v1/orders \
   }'
 ```
 
-Após ~2 segundos, consulte o pedido (status `PAID`), o estoque (`SKU-KEYBOARD` com `availableQuantity: 48`, `reservedQuantity: 0`) e as notificações:
+Após ~2 segundos, consulte o pedido (status `PAID`), o estoque (`SKU-KEYBOARD` com `availableQuantity: 48`, `reservedQuantity: 0`) e as notificações (`ORDER_PAID`):
 
 ```bash
 curl -s http://localhost:8081/api/v1/orders/<ORDER_ID>
 curl -s http://localhost:8083/api/v1/inventory/SKU-KEYBOARD
 curl -s http://localhost:8084/api/v1/notifications/order/<ORDER_ID>
+```
+
+Repetir o mesmo `POST` com a mesma `Idempotency-Key: order-happy-001` e o mesmo corpo devolve `200 OK`, header `X-Idempotent-Replay: true` e o mesmo `id`, sem duplicar o pedido nem o estoque:
+
+```bash
+curl -s -i -X POST http://localhost:8081/api/v1/orders \
+  -H "Content-Type: application/json" \
+  -H "X-Correlation-Id: demo-happy-001" \
+  -H "Idempotency-Key: order-happy-001" \
+  -d '{
+    "customerId": "customer-001",
+    "items": [
+      { "sku": "SKU-KEYBOARD", "quantity": 2, "unitPriceCents": 15000 }
+    ]
+  }'
 ```
 
 ### 3. Fluxo de compensação (pagamento recusado libera estoque e cancela pedido)
@@ -125,8 +140,8 @@ curl -s -X POST http://localhost:8081/api/v1/orders \
 
 Após ~2 segundos:
 - `GET http://localhost:8081/api/v1/orders/<ORDER_ID>` retorna `status: "CANCELLED"` e `cancellationReason: "PAYMENT_DECLINED"`.
-- `GET http://localhost:8083/api/v1/inventory/SKU-MOUSE` mantém `availableQuantity: 100` e `reservedQuantity: 0` (reserva liberada).
-- `GET http://localhost:8084/api/v1/notifications/order/<ORDER_ID>` lista `PAYMENT_FAILED` e `INVENTORY_RELEASED`.
+- `GET http://localhost:8083/api/v1/inventory/SKU-MOUSE` mantém `availableQuantity: 100` e `reservedQuantity: 0` (reserva liberada em `RELEASED`, ou bloqueada em `CANCELLED_BEFORE_RESERVATION` caso a recusa chegue antes da reserva).
+- `GET http://localhost:8084/api/v1/notifications/order/<ORDER_ID>` lista `PAYMENT_FAILED` (e `INVENTORY_RELEASED` quando a reserva já havia ocorrido antes da recusa).
 
 ### 4. Encerrar
 
@@ -138,7 +153,9 @@ docker compose down -v
 
 ## Rodar a suíte de testes
 
-A suíte executa testes unitários (JUnit 5 + Mockito), testes REST (Spring Boot Test + REST Assured) e testes de integração Kafka com broker embutido (`spring-kafka-test` / `@EmbeddedKafka`) + H2 em modo PostgreSQL com Flyway, sem precisar de Docker:
+A suíte executa testes unitários (JUnit 5 + Mockito), testes REST (Spring Boot Test + REST Assured) e testes de integração Kafka (`spring-kafka-test`), sem precisar de Docker.
+
+> Os testes de integração automatizados rodam em H2 em modo PostgreSQL e com Kafka embutido (`@EmbeddedKafka`); a saga completa com PostgreSQL 16 e Apache Kafka reais foi validada ponta a ponta com `docker compose`.
 
 ```bash
 # Linux / macOS
