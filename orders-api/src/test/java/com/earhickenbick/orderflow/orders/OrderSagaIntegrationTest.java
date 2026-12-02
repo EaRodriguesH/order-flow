@@ -114,6 +114,7 @@ class OrderSagaIntegrationTest {
 
     @Test
     void routesMalformedPaymentEventToDeadLetterTopic() {
+        String key = "bad-key-" + UUID.randomUUID();
         Map<String, Object> consumerProps = KafkaTestUtils.consumerProps(
                 "test-orders-dlt-" + UUID.randomUUID(), "true", embeddedKafkaBroker);
         consumerProps.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
@@ -122,12 +123,29 @@ class OrderSagaIntegrationTest {
         try (Consumer<String, String> dltConsumer =
                      new DefaultKafkaConsumerFactory<String, String>(consumerProps).createConsumer()) {
             dltConsumer.subscribe(List.of(KafkaTopics.dltOf(KafkaTopics.PAYMENTS_APPROVED)));
-            kafkaTemplate.send(KafkaTopics.PAYMENTS_APPROVED, "bad-key", "{not-valid-json");
+            kafkaTemplate.send(KafkaTopics.PAYMENTS_APPROVED, key, "{not-valid-json");
 
-            ConsumerRecord<String, String> dltRecord = KafkaTestUtils.getSingleRecord(
-                    dltConsumer, KafkaTopics.dltOf(KafkaTopics.PAYMENTS_APPROVED), Duration.ofSeconds(10));
+            ConsumerRecord<String, String> dltRecord = awaitRecordForKey(
+                    dltConsumer, key, Duration.ofSeconds(10));
             assertEquals("{not-valid-json", dltRecord.value());
         }
+    }
+
+    private ConsumerRecord<String, String> awaitRecordForKey(
+            Consumer<String, String> consumer,
+            String expectedKey,
+            Duration timeout
+    ) {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (System.nanoTime() < deadline) {
+            var records = consumer.poll(Duration.ofMillis(200));
+            for (ConsumerRecord<String, String> rec : records) {
+                if (expectedKey.equals(rec.key())) {
+                    return rec;
+                }
+            }
+        }
+        throw new AssertionError("Timed out waiting for record with key=" + expectedKey);
     }
 
     private void sendWithCorrelation(String topic, String key, String value, String correlationId) {

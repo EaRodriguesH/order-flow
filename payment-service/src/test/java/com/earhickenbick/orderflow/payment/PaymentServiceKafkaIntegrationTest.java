@@ -109,8 +109,8 @@ class PaymentServiceKafkaIntegrationTest {
         try (Consumer<String, String> consumer = createConsumer(KafkaTopics.PAYMENTS_FAILED)) {
             send(KafkaTopics.ORDERS_CREATED, orderId.toString(), objectMapper.writeValueAsString(event), "corr-pay-fail");
 
-            ConsumerRecord<String, String> failedRecord = KafkaTestUtils.getSingleRecord(
-                    consumer, KafkaTopics.PAYMENTS_FAILED, Duration.ofSeconds(10));
+            ConsumerRecord<String, String> failedRecord = awaitRecordForKey(
+                    consumer, orderId.toString(), Duration.ofSeconds(10));
             PaymentFailedEvent failed = objectMapper.readValue(failedRecord.value(), PaymentFailedEvent.class);
             assertEquals(orderId, failed.orderId());
             assertEquals("PAYMENT_DECLINED", failed.reason());
@@ -133,8 +133,8 @@ class PaymentServiceKafkaIntegrationTest {
         try (Consumer<String, String> dltConsumer = createConsumer(KafkaTopics.dltOf(KafkaTopics.ORDERS_CREATED))) {
             send(KafkaTopics.ORDERS_CREATED, orderId.toString(), objectMapper.writeValueAsString(event), "corr-pay-dlt");
 
-            ConsumerRecord<String, String> dltRecord = KafkaTestUtils.getSingleRecord(
-                    dltConsumer, KafkaTopics.dltOf(KafkaTopics.ORDERS_CREATED), Duration.ofSeconds(10));
+            ConsumerRecord<String, String> dltRecord = awaitRecordForKey(
+                    dltConsumer, orderId.toString(), Duration.ofSeconds(10));
             assertEquals(orderId.toString(), dltRecord.key());
         }
     }
@@ -164,8 +164,8 @@ class PaymentServiceKafkaIntegrationTest {
             send(KafkaTopics.INVENTORY_RESERVATION_FAILED, orderId.toString(),
                     objectMapper.writeValueAsString(invFailed), "corr-refund");
 
-            ConsumerRecord<String, String> refundRecord = KafkaTestUtils.getSingleRecord(
-                    refundConsumer, KafkaTopics.PAYMENTS_REFUNDED, Duration.ofSeconds(10));
+            ConsumerRecord<String, String> refundRecord = awaitRecordForKey(
+                    refundConsumer, orderId.toString(), Duration.ofSeconds(10));
             PaymentRefundedEvent refunded = objectMapper.readValue(refundRecord.value(), PaymentRefundedEvent.class);
             assertEquals(orderId, refunded.orderId());
             assertEquals("INSUFFICIENT_STOCK: SKU-MONITOR", refunded.reason());

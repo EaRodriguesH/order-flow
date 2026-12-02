@@ -11,7 +11,8 @@ spring:
 
 orderflow:
   outbox:
-    poll-interval-ms: 60000
+    initial-delay-ms: 3600000
+    poll-interval-ms: 3600000
     max-attempts: 3
     base-backoff-ms: 100
   kafka:

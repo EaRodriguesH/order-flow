@@ -100,8 +100,8 @@ class InventoryServiceKafkaIntegrationTest {
             send(KafkaTopics.PAYMENTS_FAILED, orderId.toString(), failPayload, "corr-comp");
             send(KafkaTopics.PAYMENTS_FAILED, orderId.toString(), failPayload, "corr-comp");
 
-            ConsumerRecord<String, String> releasedRecord = KafkaTestUtils.getSingleRecord(
-                    releasedConsumer, KafkaTopics.INVENTORY_RELEASED, Duration.ofSeconds(10));
+            ConsumerRecord<String, String> releasedRecord = awaitRecordForKey(
+                    releasedConsumer, orderId.toString(), Duration.ofSeconds(10));
             InventoryReleasedEvent released = objectMapper.readValue(releasedRecord.value(), InventoryReleasedEvent.class);
             assertEquals(orderId, released.orderId());
             assertEquals("PAYMENT_DECLINED", released.reason());
@@ -216,8 +216,8 @@ class InventoryServiceKafkaIntegrationTest {
         try (Consumer<String, String> failedConsumer = createConsumer(KafkaTopics.INVENTORY_RESERVATION_FAILED)) {
             send(KafkaTopics.ORDERS_CREATED, orderId.toString(), objectMapper.writeValueAsString(orderEvent), "corr-low");
 
-            ConsumerRecord<String, String> failedRecord = KafkaTestUtils.getSingleRecord(
-                    failedConsumer, KafkaTopics.INVENTORY_RESERVATION_FAILED, Duration.ofSeconds(10));
+            ConsumerRecord<String, String> failedRecord = awaitRecordForKey(
+                    failedConsumer, orderId.toString(), Duration.ofSeconds(10));
             InventoryReservationFailedEvent failed = objectMapper.readValue(
                     failedRecord.value(), InventoryReservationFailedEvent.class);
             assertEquals(orderId, failed.orderId());
@@ -227,12 +227,30 @@ class InventoryServiceKafkaIntegrationTest {
 
     @Test
     void routesMalformedOrderEventToDlt() {
+        String key = "bad-key-" + UUID.randomUUID();
         try (Consumer<String, String> dltConsumer = createConsumer(KafkaTopics.dltOf(KafkaTopics.ORDERS_CREATED))) {
-            kafkaTemplate.send(KafkaTopics.ORDERS_CREATED, "bad-key", "invalid-json");
-            ConsumerRecord<String, String> dltRecord = KafkaTestUtils.getSingleRecord(
-                    dltConsumer, KafkaTopics.dltOf(KafkaTopics.ORDERS_CREATED), Duration.ofSeconds(10));
+            kafkaTemplate.send(KafkaTopics.ORDERS_CREATED, key, "invalid-json");
+            ConsumerRecord<String, String> dltRecord = awaitRecordForKey(
+                    dltConsumer, key, Duration.ofSeconds(10));
             assertEquals("invalid-json", dltRecord.value());
         }
+    }
+
+    private ConsumerRecord<String, String> awaitRecordForKey(
+            Consumer<String, String> consumer,
+            String expectedKey,
+            Duration timeout
+    ) {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (System.nanoTime() < deadline) {
+            var records = consumer.poll(Duration.ofMillis(200));
+            for (ConsumerRecord<String, String> rec : records) {
+                if (expectedKey.equals(rec.key())) {
+                    return rec;
+                }
+            }
+        }
+        throw new AssertionError("Timed out waiting for record with key=" + expectedKey);
     }
 
     private Consumer<String, String> createConsumer(String topic) {

@@ -55,7 +55,10 @@ public class OutboxPublisher {
         this.sendTimeoutMs = sendTimeoutMs;
     }
 
-    @Scheduled(fixedDelayString = "${orderflow.outbox.poll-interval-ms:1000}")
+    @Scheduled(
+            fixedDelayString = "${orderflow.outbox.poll-interval-ms:1000}",
+            initialDelayString = "${orderflow.outbox.initial-delay-ms:1000}"
+    )
     public int publishPendingEvents() {
         Instant now = clock.instant();
         List<OutboxEventEntity> pending = outboxEventRepository

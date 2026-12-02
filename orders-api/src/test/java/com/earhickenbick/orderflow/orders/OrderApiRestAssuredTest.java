@@ -115,8 +115,8 @@ class OrderApiRestAssuredTest {
 
         try (Consumer<String, String> consumer = new DefaultKafkaConsumerFactory<String, String>(consumerProps).createConsumer()) {
             consumer.subscribe(List.of(KafkaTopics.ORDERS_CREATED));
-            ConsumerRecord<String, String> record = KafkaTestUtils.getSingleRecord(
-                    consumer, KafkaTopics.ORDERS_CREATED, Duration.ofSeconds(10));
+            ConsumerRecord<String, String> record = awaitRecordForKey(
+                    consumer, orderId, Duration.ofSeconds(10));
             assertEquals(orderId, record.key());
             assertNotNull(record.headers().lastHeader(CorrelationHeaders.HEADER_NAME));
             assertEquals("corr-order-1", new String(
@@ -262,5 +262,22 @@ class OrderApiRestAssuredTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    private ConsumerRecord<String, String> awaitRecordForKey(
+            Consumer<String, String> consumer,
+            String expectedKey,
+            Duration timeout
+    ) {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (System.nanoTime() < deadline) {
+            var records = consumer.poll(Duration.ofMillis(200));
+            for (ConsumerRecord<String, String> rec : records) {
+                if (expectedKey.equals(rec.key())) {
+                    return rec;
+                }
+            }
+        }
+        throw new AssertionError("Timed out waiting for record with key=" + expectedKey);
     }
 }

@@ -118,6 +118,7 @@ class NotificationServiceKafkaIntegrationTest {
 
     @Test
     void routesMalformedMessageToDeadLetterTopic() {
+        String key = "bad-key-" + UUID.randomUUID();
         Map<String, Object> props = KafkaTestUtils.consumerProps(
                 "test-notif-dlt-" + UUID.randomUUID(), "true", embeddedKafkaBroker);
         props.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
@@ -126,12 +127,29 @@ class NotificationServiceKafkaIntegrationTest {
         try (Consumer<String, String> dltConsumer =
                      new DefaultKafkaConsumerFactory<String, String>(props).createConsumer()) {
             dltConsumer.subscribe(List.of(KafkaTopics.dltOf(KafkaTopics.PAYMENTS_APPROVED)));
-            kafkaTemplate.send(KafkaTopics.PAYMENTS_APPROVED, "bad-key", "{corrupt");
+            kafkaTemplate.send(KafkaTopics.PAYMENTS_APPROVED, key, "{corrupt");
 
-            ConsumerRecord<String, String> dltRecord = KafkaTestUtils.getSingleRecord(
-                    dltConsumer, KafkaTopics.dltOf(KafkaTopics.PAYMENTS_APPROVED), Duration.ofSeconds(10));
+            ConsumerRecord<String, String> dltRecord = awaitRecordForKey(
+                    dltConsumer, key, Duration.ofSeconds(10));
             assertEquals("{corrupt", dltRecord.value());
         }
+    }
+
+    private ConsumerRecord<String, String> awaitRecordForKey(
+            Consumer<String, String> consumer,
+            String expectedKey,
+            Duration timeout
+    ) {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (System.nanoTime() < deadline) {
+            var records = consumer.poll(Duration.ofMillis(200));
+            for (ConsumerRecord<String, String> rec : records) {
+                if (expectedKey.equals(rec.key())) {
+                    return rec;
+                }
+            }
+        }
+        throw new AssertionError("Timed out waiting for record with key=" + expectedKey);
     }
 
     private void send(String topic, String key, String value, String correlationId) {
