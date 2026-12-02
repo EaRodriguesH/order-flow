@@ -3,7 +3,7 @@ CREATE TABLE payments (
     order_id UUID NOT NULL UNIQUE,
     customer_id VARCHAR(120) NOT NULL,
     amount_cents BIGINT NOT NULL,
-    status VARCHAR(24) NOT NULL,
+    status VARCHAR(32) NOT NULL,
     failure_reason VARCHAR(255),
     refund_reason VARCHAR(255),
     correlation_id VARCHAR(64) NOT NULL,

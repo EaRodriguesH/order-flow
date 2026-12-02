@@ -76,7 +76,13 @@ public class PaymentProcessorService {
         if (!recordProcessedEvent(event.eventId(), EventTypes.ORDER_CREATED)) {
             return;
         }
-        if (paymentRepository.findByOrderId(event.orderId()).isPresent()) {
+        Optional<PaymentEntity> existingPayment = paymentRepository.findByOrderId(event.orderId());
+        if (existingPayment.isPresent()) {
+            if (existingPayment.get().getStatus() == PaymentStatus.CANCELLED_BEFORE_PAYMENT) {
+                log.info("Skipping payment for orderId={} already cancelled before payment due to inventory failure",
+                        event.orderId());
+                return;
+            }
             meterRegistry.counter("orderflow.events.duplicate", "service", "payment-service").increment();
             log.info("Payment already recorded for orderId={}, skipping", event.orderId());
             return;
@@ -146,7 +152,16 @@ public class PaymentProcessorService {
 
         Optional<PaymentEntity> paymentOpt = paymentRepository.findByOrderId(event.orderId());
         if (paymentOpt.isEmpty()) {
-            log.info("No payment found to refund for orderId={} after inventory reservation failure", event.orderId());
+            PaymentEntity marker = PaymentEntity.cancelledBeforePayment(
+                    UUID.randomUUID(),
+                    event.orderId(),
+                    event.reason(),
+                    correlationId,
+                    clock.instant()
+            );
+            paymentRepository.save(marker);
+            log.info("Recorded out-of-order cancellation before payment for orderId={} reason={}",
+                    event.orderId(), event.reason());
             return;
         }
 

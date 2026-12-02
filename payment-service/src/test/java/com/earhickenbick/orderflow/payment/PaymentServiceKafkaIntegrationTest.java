@@ -178,6 +178,47 @@ class PaymentServiceKafkaIntegrationTest {
         }
     }
 
+    @Test
+    void skipsPaymentWhenInventoryReservationFailedArrivesBeforeOrderCreated() throws Exception {
+        UUID orderId = UUID.randomUUID();
+        InventoryReservationFailedEvent invFailed = new InventoryReservationFailedEvent(
+                UUID.randomUUID(), orderId, "SKU-MONITOR", "INSUFFICIENT_STOCK: SKU-MONITOR", "corr-pre-cancel", Instant.now()
+        );
+        send(KafkaTopics.INVENTORY_RESERVATION_FAILED, orderId.toString(),
+                objectMapper.writeValueAsString(invFailed), "corr-pre-cancel");
+
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertEquals(PaymentStatus.CANCELLED_BEFORE_PAYMENT,
+                        paymentRepository.findByOrderId(orderId).orElseThrow().getStatus()));
+
+        OrderCreatedEvent orderEvent = new OrderCreatedEvent(
+                UUID.randomUUID(),
+                orderId,
+                "cust-late-order",
+                List.of(new OrderItemPayload("SKU-MONITOR", 1, 20000L)),
+                20000L,
+                "corr-pre-cancel",
+                Instant.now()
+        );
+
+        try (Consumer<String, String> approvedConsumer = createConsumer(KafkaTopics.PAYMENTS_APPROVED)) {
+            send(KafkaTopics.ORDERS_CREATED, orderId.toString(),
+                    objectMapper.writeValueAsString(orderEvent), "corr-pre-cancel");
+
+            await().during(Duration.ofMillis(700)).atMost(Duration.ofSeconds(3)).untilAsserted(() -> {
+                var saved = paymentRepository.findByOrderId(orderId).orElseThrow();
+                assertEquals(PaymentStatus.CANCELLED_BEFORE_PAYMENT, saved.getStatus());
+            });
+
+            var records = approvedConsumer.poll(Duration.ofMillis(500));
+            for (ConsumerRecord<String, String> rec : records) {
+                if (orderId.toString().equals(rec.key())) {
+                    throw new AssertionError("Unexpected PaymentApproved emitted for pre-cancelled orderId=" + orderId);
+                }
+            }
+        }
+    }
+
     private Consumer<String, String> createConsumer(String topic) {
         Map<String, Object> props = KafkaTestUtils.consumerProps(
                 "test-payment-" + UUID.randomUUID(), "true", embeddedKafkaBroker);

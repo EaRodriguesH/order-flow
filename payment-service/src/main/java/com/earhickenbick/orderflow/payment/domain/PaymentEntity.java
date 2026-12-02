@@ -27,7 +27,7 @@ public class PaymentEntity {
     private long amountCents;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "status", nullable = false, length = 24)
+    @Column(name = "status", nullable = false, length = 32)
     private PaymentStatus status;
 
     @Column(name = "failure_reason", length = 255)
@@ -63,6 +63,27 @@ public class PaymentEntity {
         this.failureReason = failureReason;
         this.correlationId = correlationId;
         this.createdAt = createdAt;
+    }
+
+    public static PaymentEntity cancelledBeforePayment(
+            UUID id,
+            UUID orderId,
+            String reason,
+            String correlationId,
+            Instant createdAt
+    ) {
+        PaymentEntity entity = new PaymentEntity(
+                id,
+                orderId,
+                "unknown",
+                0L,
+                PaymentStatus.CANCELLED_BEFORE_PAYMENT,
+                null,
+                correlationId,
+                createdAt
+        );
+        entity.refundReason = reason != null && reason.length() > 255 ? reason.substring(0, 255) : reason;
+        return entity;
     }
 
     public boolean markRefunded(String reason) {
